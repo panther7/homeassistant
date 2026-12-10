@@ -16,6 +16,12 @@ Connects a Tuya TS0043 three-button remote through Zigbee2MQTT. It supports sing
 
 [![Import the Tuya TS0043 blueprint into your Home Assistant instance](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fpanther7%2Fhomeassistant%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FTS0043.yaml)
 
+### SONOFF SNZB-02DR2 Remote Control
+
+Synchronizes an external temperature sensor and optional humidity sensor to a selected remote slot on a SONOFF SNZB-02DR2 connected through ZHA or Zigbee2MQTT. Temperature readings in Fahrenheit or Kelvin are converted to Celsius.
+
+[![Import the SNZB-02DR2 blueprint into your Home Assistant instance](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fpanther7%2Fhomeassistant%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FSNZB-02DR2_remote.yaml)
+
 ## Usage
 
 1. Click an import button above.
