@@ -1,0 +1,316 @@
+blueprint:
+  name: Sync Remote Sources to SNZB-02UL
+  author: Sonoff
+  description: >
+    Synchronizes external temperature, humidity, and pressure sources with a SONOFF
+    SNZB-02UL connected through Zigbee2MQTT. Updates enabled remote readings when a
+    source changes, when the remote sensors are enabled on the device, or when Home
+    Assistant starts. Temperature values in Celsius, Fahrenheit, or Kelvin are
+    automatically converted to Celsius.
+
+
+    Only meaningful changes are sent (temperature 0.1, humidity 1, pressure 1 in the
+    source unit). Invalid configuration, unsupported units, and
+    out-of-range values are written to the Home Assistant log as warnings.
+    The remote sensors select and number entities of the device are found by their
+    entity ID suffix (_remote_sensors_state, _remote_temperature, _remote_humidity,
+    _remote_pressure); keep those suffixes when renaming entities.
+  domain: automation
+
+  homeassistant:
+    min_version: 2025.4.0
+
+  input:
+    target_device:
+      name: SNZB-02UL target device
+      description: Select the Zigbee2MQTT SNZB-02UL that will receive the remote readings.
+      selector:
+        device:
+          filter:
+            - integration: mqtt
+              manufacturer: SONOFF
+              model: E-ink screen temperature and humidity sensor
+              model_id: SNZB-02UL
+
+    source_temperature:
+      name: External temperature sensor
+      description: Required. Select a temperature sensor from a different device.
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: temperature
+
+    source_humidity:
+      name: External humidity sensor (optional)
+      description: Select a relative humidity sensor from a different device.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: humidity
+
+    source_pressure:
+      name: External pressure sensor (optional)
+      description: Select a pressure sensor in hPa or mbar from a different device.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: pressure
+
+trigger_variables:
+  target_device: !input target_device
+
+variables:
+  target_device: !input target_device
+  temperature_entity: !input source_temperature
+  humidity_entity: !input source_humidity
+  pressure_entity: !input source_pressure
+  sensors_state_entity: >
+    {{ (device_entities(target_device) or [])
+       | select('match', '^select\..*_remote_sensors_state$')
+       | list
+       | first
+       | default('', true) }}
+  remote_temperature_entity: >
+    {{ (device_entities(target_device) or [])
+       | select('match', '^number\..*_remote_temperature$')
+       | list
+       | first
+       | default('', true) }}
+  remote_humidity_entity: >
+    {{ (device_entities(target_device) or [])
+       | select('match', '^number\..*_remote_humidity$')
+       | list
+       | first
+       | default('', true) }}
+  remote_pressure_entity: >
+    {{ (device_entities(target_device) or [])
+       | select('match', '^number\..*_remote_pressure$')
+       | list
+       | first
+       | default('', true) }}
+  full_sync: "{{ trigger.id in ['ha_started', 'remote_enabled'] }}"
+  temperature_wanted: >
+    {{ full_sync
+       or (trigger.id == 'temperature'
+           and trigger.event.data.new_state is not none
+           and is_number(trigger.event.data.new_state.state)
+           and (trigger.event.data.old_state is none
+                or not is_number(trigger.event.data.old_state.state)
+                or (trigger.event.data.old_state.state | float | round(1))
+                   != (trigger.event.data.new_state.state | float | round(1)))) }}
+  humidity_wanted: >
+    {{ humidity_entity | trim != ''
+       and (full_sync
+            or (trigger.id == 'humidity'
+                and trigger.event.data.new_state is not none
+                and is_number(trigger.event.data.new_state.state)
+                and (trigger.event.data.old_state is none
+                     or not is_number(trigger.event.data.old_state.state)
+                     or (trigger.event.data.old_state.state | float | round(0))
+                        != (trigger.event.data.new_state.state | float | round(0))))) }}
+  pressure_wanted: >
+    {{ pressure_entity | trim != ''
+       and (full_sync
+            or (trigger.id == 'pressure'
+                and trigger.event.data.new_state is not none
+                and is_number(trigger.event.data.new_state.state)
+                and (trigger.event.data.old_state is none
+                     or not is_number(trigger.event.data.old_state.state)
+                     or (trigger.event.data.old_state.state | float | round(0))
+                        != (trigger.event.data.new_state.state | float | round(0))))) }}
+  any_wanted: "{{ temperature_wanted or humidity_wanted or pressure_wanted }}"
+
+# Source triggers match the entity in the event filter, so only the selected
+# entities wake the automation. An empty optional source never matches.
+triggers:
+  - trigger: homeassistant
+    id: ha_started
+    event: start
+  - trigger: event
+    id: temperature
+    event_type: state_changed
+    event_data:
+      entity_id: !input source_temperature
+  - trigger: event
+    id: humidity
+    event_type: state_changed
+    event_data:
+      entity_id: !input source_humidity
+  - trigger: event
+    id: pressure
+    event_type: state_changed
+    event_data:
+      entity_id: !input source_pressure
+  - trigger: template
+    id: remote_enabled
+    value_template: >
+      {% set sensors_state = (device_entities(target_device) or [])
+         | select('match', '^select\..*_remote_sensors_state$') | list %}
+      {{ sensors_state | length > 0 and is_state(sensors_state[0], 'enable') }}
+
+# Rejected before queue admission, so no-op triggers cannot take a queue slot.
+conditions:
+  - condition: template
+    value_template: "{{ any_wanted }}"
+
+actions:
+  - variables:
+      source_enabled: >
+        {{ sensors_state_entity | trim != '' and is_state(sensors_state_entity, 'enable') }}
+      config_error: >-
+        {%- set own = device_entities(target_device) or [] -%}
+        {%- if device_attr(target_device, 'manufacturer') != 'SONOFF'
+               or device_attr(target_device, 'model') != 'E-ink screen temperature and humidity sensor' -%}
+          Target device was not found or is not a SONOFF SNZB-02UL.
+        {%- elif sensors_state_entity | trim == '' or remote_temperature_entity | trim == '' -%}
+          Entity select.*_remote_sensors_state or number.*_remote_temperature was not found on the target device.
+        {%- elif temperature_entity in own or humidity_entity in own or pressure_entity in own -%}
+          Source sensors must belong to a different device than the target.
+        {%- endif -%}
+      temperature_c: >-
+        {% set value = states(temperature_entity) | float(0) %}
+        {% set unit = state_attr(temperature_entity, 'unit_of_measurement') %}
+        {{ (value - 32) * 5 / 9 if unit == '°F'
+           else value - 273.15 if unit == 'K'
+           else value }}
+      # Zigbee2MQTT publishes the supported range on the number entities; it differs
+      # between Zigbee2MQTT versions, so prefer it over the fallbacks.
+      temperature_min: >
+        {{ state_attr(remote_temperature_entity, 'min') | float(-20)
+           if remote_temperature_entity | trim != '' else -20 }}
+      temperature_max: >
+        {{ state_attr(remote_temperature_entity, 'max') | float(60)
+           if remote_temperature_entity | trim != '' else 60 }}
+      humidity_min: >
+        {{ state_attr(remote_humidity_entity, 'min') | float(1)
+           if remote_humidity_entity | trim != '' else 1 }}
+      humidity_max: >
+        {{ state_attr(remote_humidity_entity, 'max') | float(99)
+           if remote_humidity_entity | trim != '' else 99 }}
+      pressure_min: >
+        {{ state_attr(remote_pressure_entity, 'min') | float(700)
+           if remote_pressure_entity | trim != '' else 700 }}
+      pressure_max: >
+        {{ state_attr(remote_pressure_entity, 'max') | float(1100)
+           if remote_pressure_entity | trim != '' else 1100 }}
+      # Empty means the source is either unavailable (transient, ignored) or valid.
+      temperature_problem: >-
+        {%- if not is_number(states(temperature_entity)) -%}
+        {%- elif state_attr(temperature_entity, 'unit_of_measurement') not in ['°C', '°F', 'K'] -%}
+          Temperature source {{ temperature_entity }} has an unsupported unit (use °C, °F or K).
+        {%- elif not (temperature_min <= temperature_c | float <= temperature_max) -%}
+          Temperature {{ temperature_c | float | round(1) }} °C from {{ temperature_entity }} is outside {{ temperature_min }} to {{ temperature_max }} °C supported by the device.
+        {%- endif -%}
+      humidity_problem: >-
+        {%- if humidity_entity | trim == '' or not is_number(states(humidity_entity)) -%}
+        {%- elif remote_humidity_entity | trim == '' -%}
+          Entity number.*_remote_humidity was not found on the target device.
+        {%- elif not (humidity_min <= states(humidity_entity) | float <= humidity_max) -%}
+          Humidity {{ states(humidity_entity) }} from {{ humidity_entity }} is outside {{ humidity_min }} to {{ humidity_max }} % supported by the device.
+        {%- endif -%}
+      pressure_problem: >-
+        {%- if pressure_entity | trim == '' or not is_number(states(pressure_entity)) -%}
+        {%- elif remote_pressure_entity | trim == '' -%}
+          Entity number.*_remote_pressure was not found on the target device.
+        {%- elif state_attr(pressure_entity, 'unit_of_measurement') not in ['hPa', 'mbar'] -%}
+          Pressure source {{ pressure_entity }} has an unsupported unit (use hPa or mbar).
+        {%- elif not (pressure_min <= states(pressure_entity) | float <= pressure_max) -%}
+          Pressure {{ states(pressure_entity) }} from {{ pressure_entity }} is outside {{ pressure_min }} to {{ pressure_max }} hPa supported by the device.
+        {%- endif -%}
+
+  - if:
+      - condition: template
+        value_template: "{{ config_error | trim != '' }}"
+    then:
+      - action: system_log.write
+        data:
+          level: warning
+          logger: homeassistant.components.blueprint.snzb02ul_remote_sources
+          message: "{{ this.entity_id }}: {{ config_error | trim }}"
+      - stop: "Invalid blueprint configuration"
+
+  - if:
+      - condition: template
+        value_template: "{{ not source_enabled }}"
+    then:
+      - stop: "Remote sensors are disabled on the device"
+
+  - if:
+      - condition: template
+        value_template: "{{ temperature_wanted and temperature_problem | trim != '' }}"
+    then:
+      - action: system_log.write
+        data:
+          level: warning
+          logger: homeassistant.components.blueprint.snzb02ul_remote_sources
+          message: "{{ this.entity_id }}: {{ temperature_problem | trim }}"
+  - if:
+      - condition: template
+        value_template: >
+          {{ temperature_wanted
+             and temperature_problem | trim == ''
+             and is_number(states(temperature_entity)) }}
+    then:
+      - action: number.set_value
+        continue_on_error: true
+        target:
+          entity_id: "{{ remote_temperature_entity }}"
+        data:
+          value: "{{ temperature_c | float | round(1) }}"
+
+  - if:
+      - condition: template
+        value_template: "{{ humidity_wanted and humidity_problem | trim != '' }}"
+    then:
+      - action: system_log.write
+        data:
+          level: warning
+          logger: homeassistant.components.blueprint.snzb02ul_remote_sources
+          message: "{{ this.entity_id }}: {{ humidity_problem | trim }}"
+  - if:
+      - condition: template
+        value_template: >
+          {{ humidity_wanted
+             and humidity_problem | trim == ''
+             and is_number(states(humidity_entity)) }}
+    then:
+      - action: number.set_value
+        continue_on_error: true
+        target:
+          entity_id: "{{ remote_humidity_entity }}"
+        data:
+          value: "{{ states(humidity_entity) | float | round(0) }}"
+
+  - if:
+      - condition: template
+        value_template: "{{ pressure_wanted and pressure_problem | trim != '' }}"
+    then:
+      - action: system_log.write
+        data:
+          level: warning
+          logger: homeassistant.components.blueprint.snzb02ul_remote_sources
+          message: "{{ this.entity_id }}: {{ pressure_problem | trim }}"
+  - if:
+      - condition: template
+        value_template: >
+          {{ pressure_wanted
+             and pressure_problem | trim == ''
+             and is_number(states(pressure_entity)) }}
+    then:
+      - action: number.set_value
+        continue_on_error: true
+        target:
+          entity_id: "{{ remote_pressure_entity }}"
+        data:
+          value: "{{ states(pressure_entity) | float | round(1) }}"
+
+# Runs are short and write only the quantities that changed (all of them on
+# full_sync), so the queue does not fill up.
+mode: queued
+max: 3
+max_exceeded: silent
