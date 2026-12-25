@@ -61,6 +61,15 @@ blueprint:
             - domain: sensor
               device_class: pressure
 
+    extra_conditions:
+      name: Additional conditions (optional)
+      description: >
+        All of these conditions must also be true for the readings to be sent
+        (AND). Leave empty to always send them.
+      default: []
+      selector:
+        condition:
+
 trigger_variables:
   target_device: !input target_device
 
@@ -157,6 +166,8 @@ triggers:
 conditions:
   - condition: template
     value_template: "{{ any_wanted }}"
+  - condition: and
+    conditions: !input extra_conditions
 
 actions:
   - variables:
